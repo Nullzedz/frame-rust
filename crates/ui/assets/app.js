@@ -2711,10 +2711,40 @@
     } else {
       updDesc.textContent = `frame-rust v${state.appVersion}`;
     }
+    renderScreensaver();
     renderExtraDirs();
     renderSettingsTab();
     renderAppRules();
     renderPlaylistsManager();
+  }
+
+  function renderScreensaver() {
+    const saver = state.settings.screensaver;
+    document.getElementById("set-screensaver").checked = saver.enabled;
+    document.getElementById("set-screensaver-minutes").value = String(saver.timeoutMinutes);
+    document.getElementById("set-screensaver-muted").checked = saver.muted;
+    const select = document.getElementById("set-screensaver-wallpaper");
+    const current = saver.wallpaperPath || "";
+    select.innerHTML = "";
+    select.add(new Option(t("settings.screensaverSameAsDesktop", "Same as desktop"), ""));
+    [...state.library]
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .forEach((w) => select.add(new Option(w.title, w.path)));
+    if (current && !state.library.some((w) => w.path === current)) {
+      select.add(new Option(current, current));
+    }
+    select.value = current;
+  }
+
+  function saveScreensaver() {
+    const minutes = Number(document.getElementById("set-screensaver-minutes").value) || 10;
+    post({
+      cmd: "setScreensaver",
+      enabled: document.getElementById("set-screensaver").checked,
+      timeout_minutes: Math.max(1, Math.min(999, Math.round(minutes))),
+      wallpaper_path: document.getElementById("set-screensaver-wallpaper").value || null,
+      muted: document.getElementById("set-screensaver-muted").checked,
+    });
   }
 
   function renderSettingsTab() {
@@ -3817,6 +3847,11 @@
         extra_library_dirs: state.extraDirsDraft,
       });
     });
+
+    ["set-screensaver", "set-screensaver-minutes", "set-screensaver-wallpaper", "set-screensaver-muted"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", saveScreensaver);
+    });
+    document.getElementById("btn-preview-screensaver").addEventListener("click", () => post({ cmd: "previewScreensaver" }));
 
     const startWinToggle = document.getElementById("set-start-windows");
     if (startWinToggle) {
