@@ -100,7 +100,13 @@ pub fn is_scr_process() -> bool {
 }
 
 /// Runs a screen saver command to completion.
-pub fn run(command: ScreensaverCommand, config_path: Option<PathBuf>) -> Result<(), String> {
+///
+/// `wallpaper` overrides the saved screen saver wallpaper.
+pub fn run(
+    command: ScreensaverCommand,
+    config_path: Option<PathBuf>,
+    wallpaper: Option<PathBuf>,
+) -> Result<(), String> {
     match command {
         ScreensaverCommand::Configure => {
             let exe = std::env::current_exe()
@@ -113,19 +119,25 @@ pub fn run(command: ScreensaverCommand, config_path: Option<PathBuf>) -> Result<
         }
         ScreensaverCommand::Run => {
             let _ = enable_per_monitor_dpi_awareness();
-            run_fullscreen(&load_settings(config_path)?)
+            run_fullscreen(&load_settings(config_path, wallpaper)?)
         }
         ScreensaverCommand::Preview(hwnd) => {
             let _ = enable_per_monitor_dpi_awareness();
-            run_preview(hwnd, &load_settings(config_path)?)
+            run_preview(hwnd, &load_settings(config_path, wallpaper)?)
         }
     }
 }
 
-fn load_settings(config_path: Option<PathBuf>) -> Result<AppSettings, String> {
+fn load_settings(
+    config_path: Option<PathBuf>,
+    wallpaper: Option<PathBuf>,
+) -> Result<AppSettings, String> {
     let mut settings =
         AppSettings::load_or_default(&config_path.unwrap_or_else(AppSettings::default_path))?;
     settings.muted |= settings.screensaver.muted;
+    if wallpaper.is_some() {
+        settings.screensaver.wallpaper_path = wallpaper;
+    }
     Ok(settings)
 }
 
@@ -552,11 +564,13 @@ pub fn reconcile_on_launch(settings: &mut AppSettings) {
     }
 }
 
-/// Starts the screen saver right away from the running app.
-pub fn preview_now() -> Result<(), String> {
+/// Starts the screen saver with `wallpaper` right away from the running app.
+pub fn preview_now(wallpaper: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::process::Command::new(exe)
         .arg("/s")
+        .arg("--wallpaper")
+        .arg(wallpaper)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Failed to start the screen saver: {e}"))
@@ -597,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_page_messages_deserialize() {
+    fn wallpaper_panel_messages_deserialize() {
         use crate::ipc::UiRequest;
         let json = r#"{"cmd":"setScreensaver","enabled":true,"timeout_minutes":5,"wallpaper_path":null,"muted":true}"#;
         assert!(matches!(
@@ -610,8 +624,8 @@ mod tests {
             })
         ));
         assert!(matches!(
-            serde_json::from_str(r#"{"cmd":"previewScreensaver"}"#),
-            Ok(UiRequest::PreviewScreensaver)
+            serde_json::from_str(r#"{"cmd":"previewScreensaver","path":"C:\\wp"}"#),
+            Ok(UiRequest::PreviewScreensaver { path }) if path == "C:\\wp"
         ));
     }
 

@@ -76,7 +76,8 @@ fn main() {
         frame_ui::screensaver::parse_command(&args, frame_ui::screensaver::is_scr_process())
     {
         let config = parse_str_flag(&args, "--config").map(PathBuf::from);
-        if let Err(err) = frame_ui::screensaver::run(command, config) {
+        let wallpaper = parse_str_flag(&args, "--wallpaper").map(PathBuf::from);
+        if let Err(err) = frame_ui::screensaver::run(command, config, wallpaper) {
             tracing::error!("screen saver failed: {err}");
             std::process::exit(1);
         }

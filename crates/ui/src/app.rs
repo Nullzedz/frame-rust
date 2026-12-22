@@ -2386,8 +2386,8 @@ impl UiApp {
                 };
                 self.push_state_to_ui(Some(toast));
             }
-            UiRequest::PreviewScreensaver => {
-                if let Err(err) = crate::screensaver::preview_now() {
+            UiRequest::PreviewScreensaver { path } => {
+                if let Err(err) = crate::screensaver::preview_now(std::path::Path::new(&path)) {
                     self.push_state_to_ui(Some(UiToast {
                         kind: "error".into(),
                         message: err,

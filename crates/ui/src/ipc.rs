@@ -268,8 +268,11 @@ pub enum UiRequest {
         /// Keep it silent.
         muted: bool,
     },
-    /// Start the screen saver immediately.
-    PreviewScreensaver,
+    /// Start the screen saver immediately with this wallpaper, without saving the choice.
+    PreviewScreensaver {
+        /// Wallpaper file or folder.
+        path: String,
+    },
     /// Permanently dismiss the Steam Workshop first-visit informational banner.
     DismissWorkshopNotice,
     /// Fetch a page of wallpapers from a keyless external free provider (`wallhaven`, `nasa`, `wikimedia`).
@@ -716,7 +719,7 @@ pub struct UiSettingsDto {
     pub screensaver: UiScreensaverDto,
 }
 
-/// Windows screen saver options shown in Settings.
+/// Windows screen saver options shown in the wallpaper panel.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiScreensaverDto {

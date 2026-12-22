@@ -2274,10 +2274,62 @@
       : t("inspector.applyWallpaper", "Apply Wallpaper");
     document.getElementById("btn-stop").disabled = state.status.state === "stopped";
 
+    renderScreensaver(wp);
     renderWallpaperAudioControl(wp);
     renderWallpaperDisplayControl(wp);
     renderWallpaperPlaylistControl(wp);
     renderPropertiesEditor(wp);
+  }
+
+  function renderScreensaver(wp) {
+    const saver = state.settings.screensaver;
+    const saverKey = normPath(saver.wallpaperPath);
+    const isThis = saver.enabled && Boolean(saverKey) && saverKey === wp.normKey;
+    let status = t("inspector.screensaverOff", "Off");
+    if (isThis) {
+      status = t("inspector.screensaverOnThis", "On: this wallpaper");
+    } else if (saver.enabled) {
+      const other = state.library.find((w) => w.normKey === saverKey);
+      const name = !saverKey
+        ? t("inspector.screensaverSameAsDesktop", "Same as desktop")
+        : other ? other.title : saver.wallpaperPath;
+      status = t("inspector.screensaverOn", "On: {name}").replace("{name}", () => name);
+    }
+    const statusEl = document.getElementById("screensaver-status");
+    statusEl.textContent = status;
+    statusEl.title = status;
+
+    const setBtn = document.getElementById("btn-set-screensaver");
+    setBtn.disabled = isThis;
+    setBtn.textContent = isThis
+      ? t("inspector.screensaverIsSet", "Used as Screen Saver")
+      : t("inspector.screensaverSet", "Set as Screen Saver");
+    document.getElementById("btn-screensaver-off").disabled = !saver.enabled;
+
+    const minutes = document.getElementById("screensaver-minutes");
+    // Background status updates must not overwrite a number being typed.
+    if (document.activeElement !== minutes) minutes.value = String(saver.timeoutMinutes);
+    document.getElementById("screensaver-muted").checked = saver.muted;
+  }
+
+  function saveScreensaver(changes) {
+    const input = document.getElementById("screensaver-minutes");
+    const minutes = Math.max(1, Math.min(999, Math.round(Number(input.value) || 10)));
+    input.value = String(minutes);
+    const saver = {
+      ...state.settings.screensaver,
+      timeoutMinutes: minutes,
+      muted: document.getElementById("screensaver-muted").checked,
+      ...changes,
+    };
+    state.settings.screensaver = saver;
+    post({
+      cmd: "setScreensaver",
+      enabled: saver.enabled,
+      timeout_minutes: saver.timeoutMinutes,
+      wallpaper_path: saver.wallpaperPath || null,
+      muted: saver.muted,
+    });
   }
 
   function renderWallpaperDisplayControl(wp) {
@@ -2711,40 +2763,10 @@
     } else {
       updDesc.textContent = `frame-rust v${state.appVersion}`;
     }
-    renderScreensaver();
     renderExtraDirs();
     renderSettingsTab();
     renderAppRules();
     renderPlaylistsManager();
-  }
-
-  function renderScreensaver() {
-    const saver = state.settings.screensaver;
-    document.getElementById("set-screensaver").checked = saver.enabled;
-    document.getElementById("set-screensaver-minutes").value = String(saver.timeoutMinutes);
-    document.getElementById("set-screensaver-muted").checked = saver.muted;
-    const select = document.getElementById("set-screensaver-wallpaper");
-    const current = saver.wallpaperPath || "";
-    select.innerHTML = "";
-    select.add(new Option(t("settings.screensaverSameAsDesktop", "Same as desktop"), ""));
-    [...state.library]
-      .sort((a, b) => a.title.localeCompare(b.title))
-      .forEach((w) => select.add(new Option(w.title, w.path)));
-    if (current && !state.library.some((w) => w.path === current)) {
-      select.add(new Option(current, current));
-    }
-    select.value = current;
-  }
-
-  function saveScreensaver() {
-    const minutes = Number(document.getElementById("set-screensaver-minutes").value) || 10;
-    post({
-      cmd: "setScreensaver",
-      enabled: document.getElementById("set-screensaver").checked,
-      timeout_minutes: Math.max(1, Math.min(999, Math.round(minutes))),
-      wallpaper_path: document.getElementById("set-screensaver-wallpaper").value || null,
-      muted: document.getElementById("set-screensaver-muted").checked,
-    });
   }
 
   function renderSettingsTab() {
@@ -3645,6 +3667,19 @@
       if (wp) post({ cmd: "openFolder", path: wp.path });
     });
 
+    document.getElementById("btn-set-screensaver").addEventListener("click", () => {
+      const wp = selectedWallpaper();
+      if (wp) saveScreensaver({ enabled: true, wallpaperPath: wp.path });
+    });
+    document.getElementById("btn-screensaver-off").addEventListener("click", () => saveScreensaver({ enabled: false }));
+    ["screensaver-minutes", "screensaver-muted"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", () => saveScreensaver({}));
+    });
+    document.getElementById("btn-preview-screensaver").addEventListener("click", () => {
+      const wp = selectedWallpaper();
+      if (wp) post({ cmd: "previewScreensaver", path: wp.path });
+    });
+
     document.getElementById("btn-save-props").addEventListener("click", () => {
       const wp = selectedWallpaper();
       if (!wp) return;
@@ -3847,11 +3882,6 @@
         extra_library_dirs: state.extraDirsDraft,
       });
     });
-
-    ["set-screensaver", "set-screensaver-minutes", "set-screensaver-wallpaper", "set-screensaver-muted"].forEach((id) => {
-      document.getElementById(id).addEventListener("change", saveScreensaver);
-    });
-    document.getElementById("btn-preview-screensaver").addEventListener("click", () => post({ cmd: "previewScreensaver" }));
 
     const startWinToggle = document.getElementById("set-start-windows");
     if (startWinToggle) {
