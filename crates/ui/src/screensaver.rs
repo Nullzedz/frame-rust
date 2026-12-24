@@ -6,7 +6,7 @@
 //! wallpaper types work and closing this process stops them through the supervisor's Job Object.
 //! A window above them shows the loading screen, hides the pointer and receives input.
 //!
-//! The registry is only written when the user toggles the screen saver in Settings.
+//! The registry is only written when the user turns the screen saver on or off.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,18 +23,18 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetCursorPos, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IsWindow, KillTimer, LWA_ALPHA, MSG,
-    RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SPI_GETSCREENSAVETIMEOUT, SPI_SETSCREENSAVEACTIVE, SPI_SETSCREENSAVETIMEOUT, SPIF_SENDCHANGE,
-    SPIF_UPDATEINIFILE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE, GetCursorPos,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IsWindow,
+    KillTimer, LWA_ALPHA, MSG, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETSCREENSAVETIMEOUT, SPI_SETSCREENSAVEACTIVE,
+    SPI_SETSCREENSAVETIMEOUT, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SW_SHOW, SW_SHOWNA,
+    SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WM_CLOSE, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -182,7 +182,8 @@ fn run_fullscreen(settings: &AppSettings) -> Result<(), String> {
     let (backdrop, shield) = create_windows()?;
     // Attached child windows share our input queue, so a hung worker could stall our messages.
     // This thread closes the screen saver even then.
-    std::thread::spawn(watch_input);
+    let input_window = shield.0 as isize;
+    std::thread::spawn(move || watch_input(input_window));
 
     let mut supervisor = WallpaperSupervisor::for_host_window(HostWindow {
         hwnd: backdrop.0 as isize,
@@ -378,31 +379,65 @@ fn moved_enough(from: (i32, i32), to: (i32, i32)) -> bool {
     (to.0 - from.0).abs() > MOUSE_TOLERANCE_PX || (to.1 - from.1).abs() > MOUSE_TOLERANCE_PX
 }
 
-/// Polls the pointer, mouse buttons and keyboard, and ends the process on real input.
-fn watch_input() {
-    std::thread::sleep(INPUT_GRACE);
-    let is_down = |vk: i32| {
-        // SAFETY: `GetAsyncKeyState` is a read-only query for any virtual-key code.
-        unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
+/// When the user last touched the keyboard or mouse. Windows does not say what they pressed.
+fn last_input_tick() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
     };
+    // SAFETY: `info` is a valid out-pointer with `cbSize` set as required.
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then_some(info.dwTime)
+}
+
+/// Decides whether input should close the screen saver, given the pointer at start and now,
+/// whether it moved at all lately, and whether Windows saw input that our window did not get.
+///
+/// Windows also reports movement too small to move the pointer, so `missed_input` must stay
+/// `false` while our window has the focus and gets keys and clicks itself.
+fn close_reason(
+    origin: (i32, i32),
+    now: (i32, i32),
+    moving: bool,
+    missed_input: bool,
+) -> Option<&'static str> {
+    if moved_enough(origin, now) {
+        Some("pointer moved")
+    } else if missed_input && !moving {
+        // Input that did not move the pointer is a key, button or wheel.
+        Some("key or button pressed")
+    } else {
+        None
+    }
+}
+
+/// Ends the process on real pointer movement, or on any input while another window has the focus.
+fn watch_input(input_window: isize) {
+    std::thread::sleep(INPUT_GRACE);
     let mut origin = cursor_pos();
-    let mut down: Vec<bool> = (1..=254).map(is_down).collect();
+    let mut previous = origin;
+    let mut moved_before = false;
+    let mut last_tick = last_input_tick();
     ARMED.store(true, Ordering::Release);
     loop {
         std::thread::sleep(INPUT_POLL);
-        match (origin, cursor_pos()) {
-            (Some(from), Some(to)) if moved_enough(from, to) => dismiss("pointer moved"),
-            (None, now) => origin = now,
-            _ => {}
+        let tick = last_input_tick();
+        let now = cursor_pos();
+        let moved = now != previous;
+        // SAFETY: Read-only query.
+        let focused = unsafe { GetForegroundWindow() }.0 as isize == input_window;
+        let missed_input = tick != last_tick && !focused;
+        // A nudge between the two reads above shows up in the time one poll after the position.
+        if let (Some(from), Some(to)) = (origin, now)
+            && let Some(reason) = close_reason(from, to, moved || moved_before, missed_input)
+        {
+            dismiss(reason);
         }
-        for (vk, was_down) in (1..=254).zip(down.iter_mut()) {
-            let now = is_down(vk);
-            if now && !*was_down {
-                // Which key it was is deliberately not logged.
-                dismiss("key or button pressed");
-            }
-            *was_down = now;
-        }
+        origin = origin.or(now);
+        previous = now;
+        moved_before = moved;
+        last_tick = tick;
     }
 }
 
@@ -634,6 +669,22 @@ mod tests {
         assert!(!moved_enough((100, 100), (104, 97)));
         assert!(moved_enough((100, 100), (100, 111)));
         assert!(moved_enough((100, 100), (80, 100)));
+    }
+
+    #[test]
+    fn closes_on_keys_and_real_movement_but_not_on_a_nudge() {
+        let start = (100, 100);
+        assert_eq!(close_reason(start, start, false, false), None);
+        assert_eq!(close_reason(start, (103, 100), true, true), None);
+        // Slow movement adds up from where the pointer started.
+        assert_eq!(
+            close_reason(start, (111, 100), true, true),
+            Some("pointer moved")
+        );
+        assert_eq!(
+            close_reason(start, (103, 100), false, true),
+            Some("key or button pressed")
+        );
     }
 
     #[test]
